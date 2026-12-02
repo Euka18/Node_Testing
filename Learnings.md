@@ -1360,3 +1360,30 @@ Genau das findet die CI, und du kennst einiges schon:
 2. Keine .env: Was nicht im Repo ist, existiert nicht.
 3. Zeitzone UTC: Deshalb schreibst du Testzeiten mit Z.
 4. Vergessene Dateien: Eine Datei, die lokal existiert, aber nicht committet ist, fehlt in der CI.
+
+### Workflow Aufbau von Block 14:
+
+```yaml
+name: CI # Name des Workflows im Actions-Tab und im PR
+
+on: # WANN läuft der Workflow?
+  push:
+    branches: [main] #   bei jedem Push auf main, also auch nach jedem Merge
+  pull_request: #   bei jedem PR: öffnen, neue Commits, wieder öffnen
+    #   getestet wird das Ergebnis, als wäre der PR schon gemergt
+
+jobs: # WAS läuft? Eine Liste von Jobs
+  unit: #   frei wählbare ID des Jobs
+    runs-on: ubuntu-latest #   eigene, frische Linux-VM nur für diesen Job
+    steps: #   die Schritte, nacheinander
+      - uses: actions/checkout@v6 # fertige Action: Code aus dem Repo holen (die VM ist leer)
+      - uses: actions/setup-node@v6 # fertige Action: Node installieren
+        with: #   Parameter für die Action
+          node-version: 24 #   Version festlegen, damit sie überall gleich ist
+      - name: Install dependencies # Anzeigename im Log
+        run: npm ci # Shell-Befehl: exakt die Versionen aus dem Lockfile
+      - name: Run Type Check
+        run: npx tsc --noEmit # Typen prüfen, ohne Dateien zu erzeugen
+      - name: Run Unit Tests
+        run: npm run test:unit # Tests. Exit-Code 1 → Job rot
+```
