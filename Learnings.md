@@ -1389,3 +1389,116 @@ jobs: # WAS läuft? Eine Liste von Jobs
 ```
 
 Ein Workflow ist eine YAML-Datei in **.github/workflows/**. GitHub führt sie automatisch aus, wenn ein bestimmtes Ereignis eintritt, z. B. ein Push oder ein Pull Request, und zwar auf einer frischen Maschine, die nur kennt, was im Repo liegt. Ob ein Schritt erfolgreich war, entscheidet allein sein Exit-Code: 0 ist grün, alles andere rot.
+
+### `uses` ist wie `import` aus npm
+
+- selbst programmieren: `fs.writeFileSync(...)` und im Workflow: `run:` einen Befehl selbst ausführen
+- eine Library nutzen: `import express from "express"` und im Workflow: `uses:` eine fertige Action nutzen
+- Argumente übergeben: `express({ … })` und im Workflow `with:` Parameter an die Action
+- Version festlegen: `"express": "^5.1.0"` und im Workflow: `@v6` am Ende
+
+Eine Action ist also ein kleines Programm, das jemand anderes geschrieben und auf GitHub veröffentlicht hat. uses: actions/checkout@v6 heißt wörtlich: „Hol dir den Code aus dem Repo github.com/actions/checkout in Version 6 und führ ihn aus.“ Die meisten Actions sind übrigens selbst in JavaScript bzw. TypeScript geschrieben und laufen mit Node.
+
+### Was steckt dahinter?
+
+Du könntest alles mit run selbst machen. So ungefähr sähe actions/checkout als run aus:
+
+```yaml
+- run: |
+    git init
+    git remote add origin https://github.com/${{ github.repository }}
+    git fetch --depth 1 origin ${{ github.sha }}
+    git checkout FETCH_HEAD
+```
+
+Und das ist noch die einfache Version: Bei privaten Repos bräuchtest du dazu noch einen Login mit einem Token, und bei Pull Requests müsstest du wissen, welchen Commit du testen sollst, nämlich den „PR in main gemergt“-Stand. Die Action erledigt das alles für dich in einer Zeile.
+
+Genauso bei actions/setup-node: Von Hand müsstest du die passende Node-Version herunterladen, entpacken, in den PATH eintragen und den npm-Cache einrichten. Die Action macht das für dich, und with: node-version: 24 ist ihr Parameter.
+
+**Faustregel**:
+
+- **run** für alles, was dein Projekt betrifft: `npm ci, npm test, npx tsc`
+- **uses** für Standardaufgaben, die jeder braucht: Code holen, Node installieren, Dateien hochladen, deployen
+
+#### Eine Sache zur Sicherheit
+
+Eine Action ist fremder Code, der in deiner Pipeline mit Zugriff auf dein Repo läuft. Nutz deshalb vor allem Actions von vertrauenswürdigen Absendern, z. B. actions/… direkt von GitHub, und leg immer eine Version fest. Sehr vorsichtige Teams schreiben sogar den genauen Commit-Hash statt @v6, damit niemand die Version nachträglich austauschen kann.
+
+### Wo findet man informationen für Workflows?
+
+Die offiziellen Actions von GitHub, unter `github.com/actions`. Dort liegen die Standard-Bausteine, die fast jeder Workflow braucht: `checkout, setup-node, setup-python, cache, upload-artifact und die Actions für GitHub Pages`. Wenn es dort etwas gibt, nimm das zuerst.
+
+### Eine YAML für alles, oder mehrere?
+
+**Die Faustregel: Eine Datei pro Zweck, mehrere Jobs pro Datei**.
+
+Eigene Dateien für verschiedene Zwecke, weil sie andere Auslöser und andere Rechte haben:
+
+```
+.github/workflows/
+├─ ci.yml        # Tests und Checks, bei jedem PR und Push
+├─ docs.yml      # Doku bauen und veröffentlichen, nur bei Push auf main (Freitag)
+└─ deploy.yml    # App deployen, nur bei Push auf main oder per Knopf (Linux-Plan)
+```
+
+Innerhalb von ci.yml mehrere Jobs für verschiedene Bereiche. Die laufen parallel, jeder auf seiner eigenen Maschine:
+
+```yaml
+jobs:
+  backend-unit: # …
+  backend-integration: # … (Block 15)
+  frontend: # Lint, Tests, Build
+```
+
+#### Und bei einem Repo mit Backend und Frontend, wie FYP?
+
+Bei einem Repo mit server/ und client/ brauchst du zwei Dinge:
+
+**working-directory, damit die Befehle im richtigen Ordner laufen**:
+
+```yaml
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server # alle run-Befehle dieses Jobs laufen in server/
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache-dependency-path: server/package-lock.json # das Lockfile liegt nicht im Root
+      - run: npm ci
+      - run: npm test
+
+  client:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      # … analog, mit npm run lint, npm test, npm run build
+```
+
+### Wie erkennt Github?
+
+1. **Der Ort der Workflow-Datei ist fest vorgegeben**. GitHub sucht Workflows nur in `.github/workflows/` und zwar im Root des Repos. Eine .github-Datei in server/ würde GitHub einfach ignorieren.
+2. **Jeder Job startet im Root des Repos**. Nach `actions/checkout` liegt das ganze Repo auf der Maschine, und alle Befehle laufen erst einmal im Root:
+
+```
+FYP-Repo (Root)          ← hier startet jeder Job
+├─ .github/workflows/ci.yml
+├─ server/
+│  ├─ package.json
+│  └─ package-lock.json
+└─ client/
+   ├─ package.json
+   └─ package-lock.json
+```
+
+Ein `npm ci` im Root würde dort scheitern, weil im Root keine `package.json` liegt. Deshalb sagst du mit `working-directory: server`, in welchem Ordner die Befehle laufen sollen. Ohne diese Angabe weiß GitHub nichts von deinem server-Ordner.
+
+Für FYP heißt das: Die Datei gehört nach `Find-Your-Project/.github/workflows/ci.yml`, also eine Ebene über server/ und client/, vorausgesetzt, Find-Your-Project ist der Root deines Git-Repos. Prüf das kurz: Der Ordner, in dem .git liegt, ist der Root.
+
+In deinem Lern-Repo war das alles kein Thema, weil dort die package.json direkt im Root liegt. Deshalb brauchtest du kein working-directory.
