@@ -1242,3 +1242,121 @@ await cleo.delete(`/api/v1/project/${created.body.data.id}`).expect(403); // Fal
 ### Merksatz
 
 supertest.agent(app) verhält sich wie ein Browser: Er speichert Cookies und schickt sie automatisch mit. Damit werden Tests mit Login kürzer und realistischer. Für mehrere User nehme ich einen Agent pro User, für absichtlich kaputte Cookies .set("Cookie", …) von Hand.
+
+---
+
+# Block 14: GitHub Actions (Grundlagen)
+
+### Was ist CI?
+
+**Continuous Integration** heißt: Bei jedem Push und jedem Pull Request laufen automatisch alle Prüfungen, auf einer frischen Maschine, die nichts von deinem Rechner weiß. Das löst drei Probleme:
+
+- „Bei mir läuft's aber“: Die CI hat keine vergessenen Dateien, keine lokale .env und kein altes node_modules. Was dort grün ist, funktioniert wirklich aus dem Repo heraus.
+- Niemand vergisst die Tests: Sie laufen immer, ohne dass jemand daran denken muss.
+- main bleibt grün: Ab morgen mit Branch Protection kann kaputter Code gar nicht erst gemergt werden.
+
+Und das Wichtigste kennst du schon seit Tag 1: Die CI schaut nur auf den Exit-Code. 0 heißt grün, alles andere heißt rot.
+
+### Die Begriffe
+
+```
+Workflow  (.github/workflows/ci.yml)
+ └─ wird ausgelöst durch ein Event (push, pull_request, …)
+ └─ Job "unit"            ← läuft auf einem eigenen Runner (einer frischen VM)
+     ├─ Step 1: uses: actions/checkout     ← fertige Action
+     ├─ Step 2: uses: actions/setup-node   ← fertige Action
+     ├─ Step 3: run: npm ci                ← Shell-Befehl
+     └─ Step 4: run: npm run test:unit     ← Shell-Befehl
+```
+
+1. **Workflow**: eine YAML-Datei in .github/workflows/. Ein Repo kann mehrere haben.
+2. **Event (on:)**: wann der Workflow startet, z. B. push, pull_request, oder workflow_dispatch für einen manuellen Start per Knopf
+3. **Job**: eine Gruppe von Schritten. Jeder Job läuft auf einer eigenen, frischen Maschine. Mehrere Jobs laufen standardmäßig parallel.
+4. **Runner (runs-on:)**: die Maschine, meist ubuntu-latest, eine Linux-VM von GitHub
+5. **Step**: ein einzelner Schritt. Die Steps eines Jobs laufen nacheinander.
+6. **Action (uses:)**: ein fertiger, wiederverwendbarer Baustein, z. B. „Repo auschecken“ oder „Node installieren“
+7. **Befehl (run:)**: ein ganz normaler Shell-Befehl, wie in deinem Terminal
+
+**Die wichtigste Regel**: Endet ein Step mit einem Exit-Code ungleich 0, wird der Job sofort rot, und alle folgenden Steps werden übersprungen.
+
+### Bausteine für den Block:
+
+#### Head:
+
+```yaml
+name: CI # Anzeigename im Actions-Tab
+
+on: # wann?
+  push:
+    branches: [main] # bei jedem Push auf main
+  pull_request: # bei jedem Pull Request, egal auf welchen Branch
+```
+
+#### One Job:
+
+```yaml
+jobs:
+  unit: # frei wählbare ID des Jobs
+    runs-on: ubuntu-latest
+    steps:
+      # … hier kommen die Steps
+```
+
+#### Die Steps, einzeln:
+
+```yaml
+- uses: actions/checkout@v6
+```
+
+Die frische Maschine ist leer. Dieser Schritt holt deinen Code aus dem Repo. Ohne ihn gibt es nichts zu testen.
+
+```yaml
+- uses: actions/setup-node@v6
+  with: # Parameter für die Action
+    node-version: 24
+```
+
+Installiert Node in der gewünschten Version. Leg sie fest, sonst läuft die CI irgendwann mit einer anderen Version als dein Rechner.
+
+```yaml
+- name: Install dependencies # optional: lesbarer Name im Log
+  run: npm ci
+```
+
+Ein ganz normaler Shell-Befehl. name: macht das Log lesbarer.
+
+`@v6` ist die Version der Action. Ohne Versionsangabe würdest du immer die neueste nehmen, und ein Update der Action könnte deine Pipeline über Nacht kaputtmachen.
+
+### YAML in 3 Regeln:
+
+1. **Einrückung ist Bedeutung**. Nur Leerzeichen, nie Tabs. Was eingerückt ist, gehört zum Eintrag darüber. Der häufigste Fehler überhaupt ist ein falsch eingerücktes `with:`.
+2. `-` am Zeilenanfang startet einen Listeneintrag, z. B. jeden Step.
+3. **key: value**, mit einem Leerzeichen nach dem Doppelpunkt. **#** leitet einen Kommentar ein.
+
+### `npm ci` statt `npm install`:
+
+#### Lockfile
+
+- `npm install` -> darf es ändern
+- `npm ci` -> liest es nur und installiert **exakt** diese Versionen
+
+#### Passen `package.json` und Lockfile nicht zusammen?
+
+- `npm install` -> wird still angepasst
+- `npm ci` -> **bricht mit Fehler ab**
+
+#### `node_modules`
+
+- `npm install` -> wird ergänzt
+- `npm ci` -> wird vorher komplett gelöscht
+
+`npm ci` ist also reproduzierbar: Jeder Lauf installiert dieselben Versionen. Erinnere dich an den Mongo-Treiber, der durch ein Update plötzlich in Jest gebrochen ist. Mit `npm ci` und Lockfile passiert so etwas nicht unbemerkt. Dafür muss die `package-lock.json` im Repo sein.
+
+### Was in der CI anders ist als bei dir
+
+Genau das findet die CI, und du kennst einiges schon:
+
+1. Linux statt Windows: Groß- und Kleinschreibung in Dateinamen zählt. Dein bookrepository-Import aus Woche 1 wäre hier rot geworden.
+2. Keine .env: Was nicht im Repo ist, existiert nicht.
+3. Zeitzone UTC: Deshalb schreibst du Testzeiten mit Z.
+4. Vergessene Dateien: Eine Datei, die lokal existiert, aber nicht committet ist, fehlt in der CI.
