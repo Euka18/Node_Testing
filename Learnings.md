@@ -1387,3 +1387,5 @@ jobs: # WAS läuft? Eine Liste von Jobs
       - name: Run Unit Tests
         run: npm run test:unit # Tests. Exit-Code 1 → Job rot
 ```
+
+Ein Workflow ist eine YAML-Datei in **.github/workflows/**. GitHub führt sie automatisch aus, wenn ein bestimmtes Ereignis eintritt, z. B. ein Push oder ein Pull Request, und zwar auf einer frischen Maschine, die nur kennt, was im Repo liegt. Ob ein Schritt erfolgreich war, entscheidet allein sein Exit-Code: 0 ist grün, alles andere rot.
