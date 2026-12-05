@@ -1502,3 +1502,161 @@ Ein `npm ci` im Root würde dort scheitern, weil im Root keine `package.json` li
 Für FYP heißt das: Die Datei gehört nach `Find-Your-Project/.github/workflows/ci.yml`, also eine Ebene über server/ und client/, vorausgesetzt, Find-Your-Project ist der Root deines Git-Repos. Prüf das kurz: Der Ordner, in dem .git liegt, ist der Root.
 
 In deinem Lern-Repo war das alles kein Thema, weil dort die package.json direkt im Root liegt. Deshalb brauchtest du kein working-directory.
+
+---
+
+# Block 15: Die Pipeline ausbauen
+
+### Ziel:
+
+Am Ende ist deine Pipeline schnell (Caching) und sicher (Rechte, Timeouts). Sie sagt dir mehr (Coverage-Bericht) und lässt sich nicht mehr umgehen (Branch Protection). Das ist der Stand, den du in echten Projekten antriffst, und der Maßstab, an dem du später YAML von Claude Code prüfst.
+
+### Mehrere Jobs und needs
+
+Jobs laufen standardmäßig parallel, jeder auf seiner eigenen frischen VM. needs erzwingt eine Reihenfolge:
+
+```yaml
+jobs:
+  unit:
+    # …
+  integration:
+    needs: unit # startet nur, wenn unit grün ist
+```
+
+Ist `unit rot`, wird `integration` übersprungen. Das ist `Fail Fast`: Die schnellen Tests entscheiden, ob sich die langsamen überhaupt lohnen. Der Preis: Die Jobs laufen nacheinander, die Gesamtzeit wird länger.
+
+Ein Job mit zwei Steps oder zwei Jobs? Auch innerhalb eines Jobs wird nach einem roten Step alles Weitere übersprungen. Das ist die Antwort auf die Mini-Kontrollfrage von eben. Zwei Jobs bringen dir zwei Dinge:
+
+- getrennte Status-Checks: Im PR siehst du sofort, welche Art Test rot ist.
+- getrennte Pflicht-Checks in der Branch Protection
+
+Zusätzlich hat jeder Job seine eigene Umgebung, also eigene env und eigenen Cache.
+
+### Caching
+
+Jeder Lauf startet auf einer leeren Maschine. Ohne Cache werden jedes Mal alle npm-Pakete und gut 100 MB MongoDB heruntergeladen.
+
+npm-Cache über setup-node:
+
+```yaml
+- uses: actions/setup-node@v7
+  with:
+    node-version: 24
+    cache: npm
+```
+
+Gecacht wird der Download-Speicher von npm (~/.npm), nicht node_modules. npm ci läuft trotzdem, holt die Pakete aber lokal. So bleibt die Garantie erhalten, dass exakt das Lockfile installiert wird.
+
+#### Eigener Cache mit `actions/cache` für die MongoDB Binary:
+
+```yaml
+env:
+  MONGOMS_DOWNLOAD_DIR: /home/runner/.cache/mongodb-binaries
+steps:
+  - uses: actions/cache@v4 # aktuelle Version in der README prüfen
+    with:
+      path: /home/runner/.cache/mongodb-binaries
+      key: mongodb-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+```
+
+- **key**: Name des Caches. Gibt es ihn schon, ist das ein Cache Hit und er wird geladen. Gibt es ihn nicht, ist das ein **Cache Miss**: Der Job lädt alles neu, und am Ende wird der Cache unter diesem Namen gespeichert.
+- **hashFiles('package-lock.json')**: Ändert sich das Lockfile, z. B. durch ein Update von mongodb-memory-server mit anderer MongoDB-Version, ändert sich der Name, und es gibt automatisch einen frischen Cache.
+- **MONGOMS_DOWNLOAD_DIR**: Standardmäßig legt mongodb-memory-server die Binary in node_modules/.cache ab. Den Ordner löscht npm ci aber jedes Mal. Deshalb legen wir einen eigenen Ordner fest.
+
+**Zwei Fallen**:
+
+- In env absolute Pfade verwenden, kein ~. Das ~ wird nur von der Shell aufgelöst, nicht von jedem Programm.
+- hashFiles rechnet immer vom Repo-Root aus, egal was in working-directory steht. Bei FYP heißt es deshalb server/package-lock.json.
+
+### Artifacts und if: always()
+
+Nach dem Lauf wird die VM gelöscht. Was du behalten willst, lädst du als Artifact hoch:
+
+```yaml
+- run: npm run test:unit -- --coverage # "--" reicht das Flag an Jest weiter
+- uses: actions/upload-artifact@v4 # Version in der README prüfen
+  if: always()
+  with:
+    name: coverage-report
+    path: coverage/
+```
+
+`if: always()` sorgt dafür, dass der Step auch läuft, wenn vorher etwas rot war. Gerade wenn die Coverage-Schwelle reißt, willst du den Bericht sehen.`
+
+### Den Workflow selbst absichern
+
+Diese drei Zeilen fehlen in fast jedem Anfänger-Workflow und stehen in fast jedem professionellen.
+
+#### permissions: Least Privilege
+
+```yaml
+permissions:
+  contents: read
+```
+
+Jeder Lauf bekommt automatisch ein Token (`GITHUB_TOKEN`), das je nach Repo-Einstellung auch schreiben darf. Jede Action, die du mit `uses` einbindest, ist fremder Code, der dieses Token sehen kann. Wird so eine Action kompromittiert, darf sie mit `contents: read` nichts mehr ins Repo schreiben. Die Faustregel: Gib dem Workflow nur die Rechte, die er wirklich braucht.
+
+#### concurrency: veraltete Läufe abbrechen
+
+```yaml
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+```
+
+Pushst du zweimal schnell auf denselben Branch, wird der Lauf für den alten Commit abgebrochen, weil sich niemand mehr für sein Ergebnis interessiert. `github.ref` ist der Branch. So stören sich verschiedene PRs nicht gegenseitig.
+
+#### timeout-minutes: hängende Jobs begrenzen
+
+```yaml
+jobs:
+  integration:
+    timeout-minutes: 15
+```
+
+Ohne Angabe darf ein Job 6 Stunden laufen. Ein Socket, das nie geschlossen wird, oder eine DB-Verbindung, die offen bleibt (das Problem kennst du aus Block 13), hält Jest am Leben, und der Job brennt Stunden an Minuten ab. Setz einen Wert, der etwa das Drei- bis Fünffache der normalen Laufzeit beträgt.
+
+### Sicherheit der Abhängigkeiten
+
+```yaml
+- run: npm audit --omit=dev --audit-level=high
+```
+
+Das prüft deine Abhängigkeiten gegen bekannte Sicherheitslücken:
+
+- `--omit=dev` zählt nur, was in Produktion läuft. Jest und Co. landen nie auf dem Server.
+- `--audit-level=high` macht den Lauf erst bei schweren Lücken rot.
+
+Trade-off: Wird morgen eine neue Lücke veröffentlicht, ist jeder PR rot, auch wenn er nichts damit zu tun hat. Viele Teams lassen `audit` deshalb zusätzlich in einem geplanten Workflow laufen (`on: schedule`).
+
+`Dependabot` ist kein Workflow, sondern eine Konfigurationsdatei `.github/dependabot.yml`. GitHub öffnet dann von selbst PRs, wenn es Updates gibt, für npm-Pakete und für deine Actions (@v6 auf @v7). Deine CI prüft jeden dieser PRs. Genau dafür hast du sie gebaut.
+
+```yaml
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+```
+
+### Branch Protection: der Schritt, der alles verbindlich macht
+
+Bisher zeigt die CI Rot an, aber der Merge-Button funktioniert trotzdem. Die Einstellung findest du unter Settings → Rules → Rulesets, als neues Ruleset für `main`:
+
+- Require a pull request before merging: Niemand pusht mehr direkt auf `main`.
+- Require status checks to pass: `unit` und `integration` als Pflicht-Checks auswählen.
+
+Erst danach ist ein roter PR nicht mergebar. Ohne Branch Protection ist CI eine Empfehlung, mit ihr eine Regel.
+
+Die Checks tauchen in der Auswahl erst auf, wenn sie mindestens einmal gelaufen sind. Deshalb kommt dieser Schritt in der Aufgabe erst nach dem ersten Lauf.
+
+### Secrets (kurz) und Matrix (optional)
+
+Secrets legst du unter Settings → Secrets and variables → Actions an und nutzt sie mit `${{ secrets.NAME }}`. Sie stehen nie in der YAML, und GitHub schwärzt sie in den Logs. Deine Tests brauchen keine. Beim Deployment im Linux-Plan wird das relevant.
+
+Matrix: Derselbe Job läuft mehrfach mit verschiedenen Werten, z. B. `node-version: [22, 24]`. Das ist sinnvoll für Libraries. Für eine App mit einer festen Node-Version ist es meist überflüssig.

@@ -1,20 +1,92 @@
 name: CI
 
-on: #wann?
+on:
   push:
-    branches: [main] #bei jedem Push auf main
+    branches: [main]
   pull_request:
+
+# Neuer Push auf denselben Branch bricht den alten Lauf ab
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least Privilege: Das Token darf das Repo nur lesen
+permissions:
+  contents: read
+
 jobs:
-  unit-test:
+  # Job-IDs ohne "name:" lassen: So heißen die Checks in der
+  # Branch Protection einfach "unit", "integration", "audit"
+  unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm # cacht ~/.npm, Schlüssel = Hash des Lockfiles
+
       - name: Install dependencies
         run: npm ci
-      - name: Run Type Check
+
+      - name: Type check
         run: npx tsc --noEmit
-      - name: Run Unit Tests
-        run: npm run test:unit
+
+      - name: Unit tests with coverage
+        run: npm run test:unit -- --coverage
+
+      # Auch bei rotem Test hochladen, gerade dann will man den Bericht
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 7
+
+  integration:
+    needs: unit # Fail Fast: nur wenn unit grün ist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # absoluter Pfad, kein ~ ; außerhalb von node_modules,
+      # weil npm ci node_modules jedes Mal löscht
+      MONGOMS_DOWNLOAD_DIR: /home/runner/.cache/mongodb-binaries
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Cache MongoDB binary
+        uses: actions/cache@v6
+        with:
+          path: /home/runner/.cache/mongodb-binaries
+          key: mongodb-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Integration tests
+        run: npm run test:integration
+
+  # Eigener Job OHNE needs: Wird morgen eine neue Lücke veröffentlicht,
+  # ist nur dieser Check rot. Stünde audit im unit-Job, würde ein
+  # roter Audit über needs auch die Integration-Tests überspringen.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # Kein npm ci nötig: audit liest nur das Lockfile
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
