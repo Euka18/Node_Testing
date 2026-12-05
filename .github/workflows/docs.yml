@@ -1,0 +1,48 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+  pull_request: # nur bauen, damit Fehler VOR dem Merge auffallen
+  workflow_dispatch: # manuell im Actions-Tab starten
+
+permissions:
+  contents: read
+  pages: write # auf GitHub Pages veröffentlichen
+  id-token: write # kurzlebiges Token (OIDC), mit dem sich der Lauf ausweist
+
+# Deploys nie abbrechen: halb veröffentlicht ist schlimmer als warten
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        # with:
+        #   fetch-depth: 0   # nur nötig mit lastUpdated: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/configure-pages@v5 # Versionen in den READMEs prüfen
+      - run: npm ci
+      - run: npm run docs:build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main' # nur von main veröffentlichen
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

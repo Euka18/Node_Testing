@@ -40,3 +40,6 @@ desktop.ini
 .npm/
 tmp/
 temp/
+
+docs/.vitepress/dist
+docs/.vitepress/cache
