@@ -12,6 +12,8 @@ export function isValidIsbn(input: string): boolean {
   }
 
   //Rule every odd idx -> * 3, every even -> * 1, idx === 0 -> * 1
+  // #region checksum
+  //Rule every odd idx -> * 3, every even -> * 1, idx === 0 -> * 1
   const checkSum = cleanedInput
     .split("")
     .map((val) => parseInt(val))
@@ -23,4 +25,5 @@ export function isValidIsbn(input: string): boolean {
     .reduce((prev, curr) => prev + curr, 0);
 
   return checkSum % 10 === 0;
+  // #endregion checksum
 }

@@ -1660,3 +1660,596 @@ Die Checks tauchen in der Auswahl erst auf, wenn sie mindestens einmal gelaufen 
 Secrets legst du unter Settings → Secrets and variables → Actions an und nutzt sie mit `${{ secrets.NAME }}`. Sie stehen nie in der YAML, und GitHub schwärzt sie in den Logs. Deine Tests brauchen keine. Beim Deployment im Linux-Plan wird das relevant.
 
 Matrix: Derselbe Job läuft mehrfach mit verschiedenen Werten, z. B. `node-version: [22, 24]`. Das ist sinnvoll für Libraries. Für eine App mit einer festen Node-Version ist es meist überflüssig.
+
+---
+
+# Blcok 16.1: Docs Seiten geht Live
+
+### CI vs. CD
+
+Bisher hat deine Pipeline nur geprüft, ob alles in Ordnung ist (CI). Heute liefert sie zum ersten Mal etwas aus: Jeder Push auf main baut die Doku-Seite und veröffentlicht sie automatisch. Das ist CD (Continuous Deployment), im Kleinen genau das, was in M10 mit FYP passiert.
+
+### Das Tool: VitePress
+
+VitePress macht aus Markdown-Dateien eine statische Website, also reines HTML, CSS und JS ohne Server. Es läuft über npm und passt damit in dein Node-Repo. Die Alternative wäre Zensical, das per pip install zensical installiert wird, also ein zweites Ökosystem mit Python. Die Workflows sind bei beiden fast identisch.
+github
+
+### Aufbau des Workflows: zwei Jobs
+
+```
+build:  checkout → setup-node → npm ci → configure-pages → docs:build → upload-pages-artifact
+              │
+              ▼  needs
+deploy: deploy-pages   (environment: github-pages)
+```
+
+- `build` erzeugt die fertige Seite in `docs/.vitepress/dist` und lädt sie als spezielles Pages-Artifact hoch.
+- `deploy` wartet über `needs` auf `build` und veröffentlicht nur noch.
+
+Das ist dieselbe Trennung „bauen, dann ausliefern“ wie später bei FYP. Ein Artifact kennst du schon von der Coverage, nur dass dieses hier GitHub Pages zum Veröffentlichen dient.
+
+### Rechte: wieder Least Privilege, aber andere
+
+```yaml
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+```
+
+GitHub verlangt für den Deploy-Job genau diese drei Rechte.
+github
+
+- `contents: read`: Der Workflow liest den Code, schreibt aber nicht ins Repo.
+- `pages: write`: Er darf auf GitHub Pages veröffentlichen.
+- `id-token: write` ist neu: Damit kann sich der Workflow gegenüber Pages ausweisen (OIDC). Statt eines gespeicherten Passworts bekommt er ein kurzlebiges Token, das nur für diesen einen Lauf gilt. Das Prinzip begegnet dir bei Cloud-Deployments wieder.
+
+### Environment
+
+```yaml
+deploy:
+  environment:
+    name: github-pages
+    url: ${{ steps.deployment.outputs.page_url }}
+```
+
+Damit wird der Job zu einem Deployment. Er erscheint im Repo unter „Deployments“, mit Historie und Link zur Seite. Die url holt sich den Link aus dem Ergebnis des Steps mit id: deployment. In M10 hängst du genau hier die manuelle Freigabe ein.
+
+### concurrency, diesmal andersherum
+
+```yaml
+concurrency:
+  group: pages
+  cancel-in-progress: false
+```
+
+Bei Tests bricht man alte Läufe ab, weil ihr Ergebnis egal ist. Bei Deploys nicht: Ein halb veröffentlichter Stand ist schlimmer als einer, der eine Minute später kommt. Die Läufe warten also aufeinander.
+
+### Neuer Trigger: worklfow_dispatch
+
+```yaml
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+```
+
+Damit kannst du den Workflow manuell im Actions-Tab starten, praktisch zum Testen, ohne pushen zu müssen.
+
+### Zwei Stolpersteine
+
+1. **Pages-Quelle**: Unter Settings → Pages muss die Quelle auf „GitHub Actions“ stehen. Sonst gelingt der Build, aber der Deploy schlägt fehl, weil Pages nicht aktiviert ist oder die Quelle falsch steht.
+
+2. **base-Pfad**: Deine Seite liegt nicht unter /, sondern unter /<repo-name>/. Wer auf user.github.io/repo/ veröffentlicht, setzt base auf /repo/. Vergisst du das, lädt die Seite ohne CSS, weil sie ihre Dateien am falschen Ort sucht.
+   vitepress
+
+### vitepress
+
+Echten Code einbinden: drei Varianten
+
+1. Ganze Datei
+
+```md
+<<< @/../jest.config.ts
+```
+
+Zur Erinnerung: @ ist docs/, @/../ geht eine Ebene höher ins Repo-Root. Die Sprache für das Syntax-Highlighting erkennt VitePress an der Dateiendung.
+
+2. Mehrere Dateien als Tabs: Code und Test nebeneinander
+
+```md
+::: code-group
+<<< @/../src/logic/sum.ts [sum.ts]
+<<< @/../tests/unit/sum.test.ts [sum.test.ts]
+:::
+```
+
+3. Nur einen Ausschnitt per Region
+
+Oft willst du nicht die ganze Datei zeigen, sondern nur die eine Stelle, um die es geht. Dafür markierst du im Quellcode eine Region mit zwei Kommentaren. Für TypeScript sind das ganz normale Kommentare, sie ändern nichts am Verhalten.
+
+In src/logic/isbn.ts um die Prüfsumme (aktuell Zeile 14–25):
+
+```ts
+// #region checksum
+//Rule every odd idx -> _ 3, every even -> _ 1, idx === 0 -> \* 1
+const checkSum = cleanedInput
+  .split("")
+  .map((val) => parseInt(val))
+  .map((val, idx) => {
+    if (idx % 2 === 0) return val;
+
+    return val * 3;
+  })
+  .reduce((prev, curr) => prev + curr, 0);
+
+return checkSum % 10 === 0;
+// #endregion checksum
+```
+
+In der Markdown-Datei:
+
+```md
+<<< @/../src/logic/isbn.ts#checksum
+```
+
+Der Vorteil gegenüber Copy-Paste: Ändert jemand die Prüfsumme im Code, zeigt die Doku beim nächsten Deploy automatisch die neue Version. Die Region ist dabei wie ein Anker. Sie bleibt richtig, auch wenn sich Zeilennummern verschieben.
+
+Bonus, Zeilen hervorheben: <<< @/../tests/unit/sum.test.ts{3-5} hebt die Zeilen 3–5 farbig hervor, z. B. das Arrange, Act und Assert eines Tests.
+
+**WICHTIG**:
+
+```
+@            = docs/
+@/..         = Repo-Root
+@/../src/... = src/... im Repo
+```
+
+---
+
+# Block 16.2: VitePress, Doku-Seiten für eigene Projekte
+
+Nachschlagewerk für jedes Fullstack-Projekt: Doku als Website, direkt aus dem Repo, automatisch gebaut und veröffentlicht.
+
+### Was ist VitePress?
+
+VitePress ist ein **Static Site Generator (SSG)**: Er macht aus Markdown-Dateien eine fertige Website aus reinem HTML, CSS und JS. Es läuft kein Server, die Dateien können auf jedem einfachen Hosting liegen, z. B. GitHub Pages. Gebaut ist es auf Vite und Vue, die Dokus von Vite, Vue und Vitest laufen selbst damit.
+
+**Docs as Code:** Die Doku liegt im selben Repo wie der Code. Das heißt:
+
+- Sie ist versioniert wie der Code (Git-Historie)
+- Änderungen an der Doku laufen über PRs und werden reviewt
+- CI baut sie und findet Fehler (z. B. tote Links), CD veröffentlicht sie
+- Code-Ausschnitte können direkt aus `src/` eingebunden werden und veralten nicht
+
+Alternativen: Zensical (Nachfolger von MkDocs Material, Python), Docusaurus (React). Für Node-Projekte passt VitePress am besten, weil alles über npm läuft.
+
+### Setup
+
+```bash
+npm add -D vitepress
+npx vitepress init
+```
+
+`init` ist ein Assistent. Antworten:
+
+- Wo soll die Doku liegen? → `./docs`
+- Titel und Beschreibung → frei
+- Theme → Default Theme
+- TypeScript für die Config → ja
+- Scripts in die package.json eintragen → ja
+
+Ergebnis:
+
+```
+docs/
+├── .vitepress/
+│   └── config.mts         ← Konfiguration: Titel, base, Menüs …
+├── index.md               ← Startseite
+├── markdown-examples.md   ← Beispielseite, löschen
+└── api-examples.md        ← Beispielseite, löschen
+```
+
+```json
+"docs:dev": "vitepress dev docs",
+"docs:build": "vitepress build docs",
+"docs:preview": "vitepress preview docs"
+```
+
+- `docs:dev`: lokaler Server mit Live-Reload
+- `docs:build`: baut die fertige Seite nach `docs/.vitepress/dist` (genau das macht später CI)
+- `docs:preview`: zeigt das Build-Ergebnis lokal an
+
+In die `.gitignore`, weil Build-Ergebnisse nicht ins Repo gehören:
+
+```
+docs/.vitepress/dist
+docs/.vitepress/cache
+```
+
+`docs` ist kein fest eingebauter Name, sondern der Ordner, den die Scripts mitgeben (`vitepress build docs`). **Nur dieser Ordner wird gelesen.**
+
+### Wie VitePress denkt: Dateien sind Seiten
+
+Jede `.md` in `docs/` wird zu einer Seite, Unterordner werden zu URL-Pfaden (**File-based Routing**):
+
+```
+docs/index.md                 → /
+docs/grundlagen/index.md      → /grundlagen/
+docs/grundlagen/01-setup.md   → /grundlagen/01-setup
+docs/server/auth.md           → /server/auth
+```
+
+- Eine `index.md` in einem Ordner ist die Übersichtsseite des Ordners
+- Jede Seite sollte genau **eine** `#`-Überschrift haben, sie wird zum Seitentitel
+- Code bleibt in `src/`, Doku-Texte (Anleitungen, Architekturentscheidungen, API-Beschreibungen) kommen als `.md` nach `docs/`
+- Eine `server/README.md` außerhalb von `docs/` landet **nicht** automatisch auf der Seite (gezielt einbinden geht, siehe unten)
+
+**Wichtig:** Welche Seiten es gibt, entscheiden **allein die Dateien**. `nav` und `sidebar` erzeugen keine Seiten, sie sind nur Menüs, die auf vorhandene Seiten zeigen. Eine Seite ohne Menüeintrag wird trotzdem gebaut und ist per URL erreichbar. Ein Menülink auf eine fehlende Datei ist ein toter Link und bricht den Build.
+
+### Struktur für ein Fullstack-Projekt (z. B. FYP)
+
+```
+docs/
+├── .vitepress/config.mts
+├── index.md                 ← Landingpage: Was ist das Projekt?
+├── getting-started.md       ← lokal starten, .env, Seed, Tests
+├── architektur/
+│   ├── index.md             ← Überblick, Skizze
+│   └── adr/
+│       └── 0001-mongodb.md  ← Architekturentscheidung: warum, Alternativen, Folgen
+├── server/
+│   ├── index.md
+│   ├── api.md               ← Endpunkte, Statuscodes (API-Vertrag)
+│   ├── auth.md
+│   ├── socket.md
+│   └── testing.md
+├── client/
+│   └── index.md
+└── betrieb/
+    ├── ci-cd.md
+    └── deployment.md
+```
+
+**README vs. Docs:** Die README bleibt kurz: Was ist das, Quickstart, Live-Link, Link zur Doku. Alles Ausführliche kommt in die Docs.
+
+### Die Config: `docs/.vitepress/config.mts`
+
+```ts
+import { defineConfig } from "vitepress";
+
+export default defineConfig({
+  title: "Find Your Project",          // oben links und im Browser-Tab
+  description: "Doku zu FYP",          // für Suchmaschinen
+  lang: "de-DE",
+  base: "/REPO-NAME/",                 // Repo-Name, Groß/Klein beachten!
+
+  lastUpdated: true,                   // "Zuletzt aktualisiert" aus der Git-Historie
+
+  themeConfig: {
+    // Menüleiste oben
+    nav: [
+      { text: "Start", link: "/" },
+      { text: "Server", link: "/server/" },
+      { text: "Client", link: "/client/" },
+    ],
+
+    // Sidebar PRO BEREICH: auf /server/... nur Server-Seiten
+    // Links OHNE base schreiben, VitePress setzt es selbst davor
+    sidebar: {
+      "/server/": [
+        {
+          text: "Server",
+          items: [
+            { text: "Übersicht", link: "/server/" },
+            { text: "API", link: "/server/api" },
+            { text: "Auth", link: "/server/auth" },
+          ],
+        },
+      ],
+      "/client/": [
+        { text: "Client", items: [{ text: "Übersicht", link: "/client/" }] },
+      ],
+    },
+
+    // Inhaltsverzeichnis rechts: Standard sind nur ##-Überschriften
+    outline: { level: [2, 4], label: "Auf dieser Seite" },
+    docFooter: { prev: "Zurück", next: "Weiter" },
+    lastUpdated: { text: "Zuletzt aktualisiert" }, // Beschriftung dafür
+
+    // Link "Seite bearbeiten" direkt in den GitHub-Editor
+    editLink: {
+      pattern: "https://github.com/USER/REPO/edit/main/docs/:path",
+      text: "Diese Seite auf GitHub bearbeiten",
+    },
+
+    socialLinks: [{ icon: "github", link: "https://github.com/USER/REPO" }],
+    search: { provider: "local" },     // eingebaute Suche, kein externer Dienst
+  },
+});
+```
+
+- **sidebar als Liste** `[...]`: überall dieselbe Sidebar (reicht für kleine Dokus)
+- **sidebar als Objekt** `{ "/server/": [...] }`: je nach Bereich eine eigene Sidebar
+- **base**: Die Seite liegt bei GitHub Pages unter `USER.github.io/REPO/`, also in einem Unterpfad. `base` sorgt dafür, dass vor jeden Link und jede Datei dieser Unterpfad kommt. Ohne `base` sucht der Browser das CSS eine Ebene zu hoch → Seite ohne CSS
+- **lastUpdated** braucht die Git-Historie. In CI muss deshalb `actions/checkout` mit `fetch-depth: 0` laufen, sonst stimmen die Daten nicht
+
+### Frontmatter: Einstellungen pro Seite
+
+Der Block zwischen `---` ganz oben in einer `.md` gilt nur für diese Seite.
+
+Startseite als Landingpage:
+
+```md
+---
+layout: home
+
+hero:
+  name: Find Your Project
+  text: Projekte finden, Teams bilden
+  tagline: Node, Socket.io, React, MongoDB
+  actions:
+    - theme: brand
+      text: Los geht's
+      link: /getting-started
+    - theme: alt
+      text: GitHub
+      link: https://github.com/USER/REPO
+
+features:
+  - title: Echtzeit
+    details: Socket.io mit Räumen pro User
+  - title: Getestet
+    details: Unit, Integration und E2E mit Jest
+---
+```
+
+Weitere nützliche Einstellungen für einzelne Seiten:
+
+```md
+---
+outline: deep      # alle Überschriften im Inhaltsverzeichnis
+editLink: false    # kein "Bearbeiten"-Link auf dieser Seite
+---
+```
+
+### Code aus dem Repo einbinden
+
+Das ist **keine** normale Markdown-Syntax, sondern eine VitePress-Erweiterung („Import Code Snippets“). Beim Build ersetzt VitePress die Zeile durch den Inhalt der Datei als Code-Block. Auf GitHub selbst sieht man in der `.md` nur die rohe Zeile.
+
+**Das `@`:** fest eingebaut, muss nicht registriert werden. Es zeigt immer auf den Doku-Ordner.
+
+```
+@                 = docs/
+@/..              = Repo-Root
+@/../src/...      = src/... im Repo
+@/../server/src/  = server/src/ im Repo (Fullstack-Repo)
+```
+
+Relative Pfade gehen auch (`<<< ../../src/logic/isbn.ts`), aber `@` ist robuster: Der Pfad bleibt richtig, auch wenn man die Seite in einen anderen Ordner verschiebt.
+
+**1. Ganze Datei**
+
+```md
+<<< @/../jest.config.ts
+```
+
+Die Sprache für das Highlighting erkennt VitePress an der Dateiendung.
+
+**2. Mehrere Dateien als Tabs, z. B. Code und Test nebeneinander**
+
+```md
+::: code-group
+<<< @/../src/logic/isbn.ts [isbn.ts]
+<<< @/../tests/unit/isbn.test.ts [isbn.test.ts]
+:::
+```
+
+`[isbn.ts]` ist der Titel des Tabs.
+
+**3. Nur einen Ausschnitt per Region**
+
+Im Quellcode zwei Kommentare setzen. Für TypeScript sind das normale Kommentare, sie ändern nichts am Verhalten:
+
+```ts
+// #region checksum
+const checkSum = cleanedInput
+  .split("")
+  .map((val) => parseInt(val))
+  .map((val, idx) => (idx % 2 === 0 ? val : val * 3))
+  .reduce((prev, curr) => prev + curr, 0);
+// #endregion checksum
+```
+
+In der `.md`:
+
+```md
+<<< @/../src/logic/isbn.ts#checksum
+```
+
+Die Region ist ein Anker: Sie bleibt richtig, auch wenn sich Zeilennummern verschieben. Ändert jemand den Code, zeigt die Doku beim nächsten Deploy automatisch die neue Version.
+
+**4. Zeilen hervorheben**
+
+```md
+<<< @/../tests/unit/sum.test.ts{3-5}
+<<< @/../src/logic/isbn.ts#checksum{2}
+```
+
+**5. Markdown aus einer anderen Datei einbinden**
+
+```md
+<!--@include: ../../server/README.md-->
+```
+
+Praktisch, wenn eine README auf GitHub UND auf der Doku-Seite erscheinen soll, ohne zwei Kopien zu pflegen.
+
+**Einbinden vs. Verlinken:**
+
+- `<<<` kopiert den Code beim Build in die Seite. Die Datei muss zur Bauzeit existieren (in CI: nach dem `checkout`)
+- Ein normaler Link zeigt nur hin: `[projectService.ts](https://github.com/USER/REPO/blob/main/server/src/services/projectService.ts)`
+- Typischer Mix: relevanter Ausschnitt per Region eingebunden, darunter der Link zur ganzen Datei
+
+### Code-Blöcke direkt in der .md aufwerten
+
+In normalen ```-Blöcken gehen zusätzlich:
+
+````md
+```ts{2,4}
+const a = 1;
+const b = 2;      // hervorgehoben
+const c = 3;
+const d = 4;      // hervorgehoben
+```
+
+```ts
+const timeout = 5000; // [!code --]
+const timeout = 15000; // [!code ++]
+```
+
+```ts:line-numbers
+// mit Zeilennummern
+```
+````
+
+- `{2,4}`: Zeilen hervorheben
+- `// [!code --]` und `// [!code ++]`: Diff-Darstellung (rot/grün), gut für „vorher/nachher“
+- `// [!code focus]`: alles andere wird abgedunkelt
+- `:line-numbers`: Zeilennummern
+
+### Hinweis-Boxen (Container)
+
+```md
+::: tip
+Ein Tipp.
+:::
+
+::: warning Achtung
+Eigene Überschrift möglich.
+:::
+
+::: danger
+Etwas, das man wirklich nicht tun sollte.
+:::
+
+::: details Lösung anzeigen
+Aufklappbar, gut für Kontrollfragen mit Antwort.
+:::
+```
+
+### Fallen
+
+1. **base vergessen** → Seite auf GitHub Pages ohne CSS
+2. **Tote Links** → der Build bricht ab. Das ist gut: CI fängt es vor dem Merge
+3. **VitePress kompiliert Markdown zu Vue.** Darum:
+   - Spitze Klammern im normalen Text wie bei `<repo-name>` hält Vue für ein HTML-Tag → Build-Fehler. Immer in Backticks setzen
+   - Doppelte geschweifte Klammern sind in Vue Platzhalter (z. B. bei GitHub-Actions-Ausdrücken). In ```-Blöcken passiert nichts, im Fließtext mit `::: v-pre` (Container) oder `<span v-pre>` umschließen
+4. **Nur `docs/` wird gelesen.** Alles andere nur über `<<<` oder `@include`
+5. **Sidebar ist nicht automatisch.** Neue Seite = Datei anlegen UND Menüeintrag
+6. **Links in nav/sidebar ohne base** schreiben, interne Links ohne `.md`-Endung (`./01-setup`)
+7. **dist und cache** in die `.gitignore`
+8. **tsc und die Config:** Hat die `tsconfig.json` kein `include`, prüft `tsc` auch `docs/.vitepress/config.mts`. Dann `docs` ausschließen oder `include` setzen
+9. **lastUpdated** in CI nur mit `fetch-depth: 0`
+10. **Überschriften-Ebenen:** Das Inhaltsverzeichnis rechts zeigt standardmäßig nur `##`. Mit `outline` in der Config anpassen
+
+### Fullstack-Repo mit server/ und client/
+
+Hat das Repo-Root keine eigene `package.json` (wie bei FYP mit `server/` und `client/`), bekommt die Doku ihr **eigenes Paket**:
+
+```bash
+cd docs
+npm init -y
+npm add -D vitepress
+```
+
+In `docs/package.json`:
+
+```json
+"scripts": {
+  "dev": "vitepress dev",
+  "build": "vitepress build",
+  "preview": "vitepress preview"
+}
+```
+
+Ohne Ordnerangabe nimmt VitePress den aktuellen Ordner, `@` ist dann ebenfalls `docs/`. Im Workflow:
+
+- `working-directory: docs` für die run-Steps
+- `cache-dependency-path: docs/package-lock.json` bei setup-node
+- `path: docs/.vitepress/dist` beim Upload (Pfade in `with:` ignorieren `working-directory`!)
+- Code einbinden mit `<<< @/../server/src/...`
+
+### Deploy auf GitHub Pages
+
+Einmalig: **Settings → Pages → Build and deployment → Source: GitHub Actions**. Dabei legt GitHub das Environment `github-pages` an, das standardmäßig nur von `main` deployen darf.
+
+Vorlage `.github/workflows/docs.yml` (bei PRs nur bauen, von main veröffentlichen):
+
+```yaml
+name: Docs
+
+on:
+  push:
+    branches: [main]
+  pull_request: # nur bauen, damit Fehler VOR dem Merge auffallen
+  workflow_dispatch: # manuell im Actions-Tab starten
+
+permissions:
+  contents: read
+  pages: write # auf GitHub Pages veröffentlichen
+  id-token: write # kurzlebiges Token (OIDC), mit dem sich der Lauf ausweist
+
+# Deploys nie abbrechen: halb veröffentlicht ist schlimmer als warten
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        # with:
+        #   fetch-depth: 0   # nur nötig mit lastUpdated: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/configure-pages@v5 # Versionen in den READMEs prüfen
+      - run: npm ci
+      - run: npm run docs:build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main' # nur von main veröffentlichen
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+```
+
+Ablauf: **build** erzeugt die Seite und lädt sie als Pages-Artifact hoch → **deploy** (nur auf main) veröffentlicht sie. Im PR erscheint deploy als übersprungen.
+
+### Checkliste: Doku für ein neues Projekt
+
+1. `npm add -D vitepress` und `npx vitepress init` (bzw. eigenes Paket in `docs/` bei Fullstack-Repos)
+2. Beispielseiten löschen, `dist` und `cache` in die `.gitignore`
+3. Struktur anlegen: `index.md`, `getting-started.md`, Bereiche als Ordner mit `index.md`
+4. Config: `title`, `lang`, `base`, `nav`, `sidebar`, `outline`, `search`, `socialLinks`
+5. Code per `<<<` und Regionen einbinden statt kopieren
+6. Lokal: `docs:dev` ansehen, `docs:build` muss grün sein
+7. `docs.yml` anlegen, Pages-Quelle auf GitHub Actions stellen
+8. PR → Build grün → mergen → Seite live
+9. README: Link zur Doku
+
+### Merksatz
+
+Doku ist Code: Sie liegt im Repo, wird im PR geprüft, von CI gebaut und von CD ausgeliefert. Code wird eingebunden, nicht kopiert, damit die Doku nie veraltet.
